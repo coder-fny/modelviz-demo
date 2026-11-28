@@ -45,7 +45,7 @@ svg [role=button]{cursor:pointer}.tower>text,.tower>path,.tower text{pointer-eve
 <div class="workspace"><aside class="tools" aria-label="图表控制">
 <nav class="tool-section" id="towerNav" hidden><h2>模型导航</h2><div class="nav-links"><button hidden id="home">架构总览</button><button data-open="">整模数据流</button><button data-open="vision">视觉分支</button><button data-open="engram">Engram</button><button data-open="draft">DSpark</button></div></nav>
 <details open id="moduleTools" class="tool-section"><summary>定位模块</summary><label class="field">搜索路径<input type="search" id="search" placeholder="如 attention.query"></label><label class="field">模块路径<select aria-label="模块路径" id="paths"></select></label></details></aside>
-<div class="content"><section id="modelParameters" class="parameter-card" aria-label="关键参数"><header><h2>关键参数</h2></header><dl class="param-grid"><div title="num_hidden_layers"><dt>层数</dt><dd>78</dd></div><div title="hidden_size"><dt>隐藏维度</dt><dd>6,144</dd></div><div title="num_attention_heads"><dt>注意力头数</dt><dd>64</dd></div><div title="num_key_value_heads"><dt>KV 头数</dt><dd>64</dd></div><div title="intermediate_size"><dt>FFN 中间维度</dt><dd>12,288</dd></div><div title="vocab_size"><dt>词表大小</dt><dd>154,880</dd></div><div title="max_position_embeddings"><dt>位置数（配置）</dt><dd>1,048,576</dd></div><div title="index_topk"><dt>注意力索引器 Top-k</dt><dd>2,048</dd></div><div title="n_routed_experts"><dt>路由专家数</dt><dd>256</dd></div><div title="num_experts_per_tok"><dt>每 token 选用的路由专家</dt><dd>8</dd></div><div title="n_shared_experts"><dt>共享专家数</dt><dd>1</dd></div><div title="moe_intermediate_size"><dt>专家 FFN 中间维度</dt><dd>2,048</dd></div></dl></section><div id="attentionMap"></div><section class="sheet"><div class="sheetbar"><h2 id="overviewTitle" hidden>架构总览</h2><h2 id="heading"></h2><div class="actions"><button id="zoomTower" aria-pressed="false" hidden>放大总览</button><button id="back">← 返回</button></div></div><div hidden id="cover"></div><div id="drawing"></div></section>
+<div class="content"><section id="modelParameters" class="parameter-card" aria-label="关键参数"><header><h2>关键参数</h2></header><dl class="param-grid"><div title="num_hidden_layers"><dt>层数</dt><dd>78</dd></div><div title="hidden_size"><dt>隐藏维度</dt><dd>6,144</dd></div><div title="num_attention_heads"><dt>注意力头数</dt><dd>64</dd></div><div title="num_key_value_heads"><dt>KV 头数</dt><dd>64</dd></div><div title="q_lora_rank"><dt>Query 低秩维度</dt><dd>2,048</dd></div><div title="kv_lora_rank"><dt>KV 低秩维度</dt><dd>512</dd></div><div title="v_head_dim"><dt>每头 Value 维度</dt><dd>256</dd></div><div title="intermediate_size"><dt>FFN 中间维度</dt><dd>12,288</dd></div><div title="vocab_size"><dt>词表大小</dt><dd>154,880</dd></div><div title="max_position_embeddings"><dt>位置数（配置）</dt><dd>1,048,576</dd></div><div title="index_topk"><dt>注意力索引器 Top-k</dt><dd>2,048</dd></div><div title="n_routed_experts"><dt>路由专家数</dt><dd>256</dd></div><div title="num_experts_per_tok"><dt>每 token 选用的路由专家</dt><dd>8</dd></div><div title="n_shared_experts"><dt>共享专家数</dt><dd>1</dd></div><div title="first_k_dense_replace"><dt>起始稠密 FFN 层数</dt><dd>3</dd></div><div title="moe_intermediate_size"><dt>专家 FFN 中间维度</dt><dd>2,048</dd></div></dl></section><div id="attentionMap"></div><section class="sheet"><div class="sheetbar"><h2 id="overviewTitle" hidden>架构总览</h2><h2 id="heading"></h2><div class="actions"><button id="zoomTower" aria-pressed="false" hidden>放大总览</button><button id="back">← 返回</button></div></div><div hidden id="cover"></div><div id="drawing"></div></section>
 <details class="info"><summary>配置与解析信息</summary><p id="msg"></p><pre id="cfg"></pre></details></div></div></main>
 <script>/*!
 Viz.js 3.17.0
@@ -115,9 +115,20 @@ function attentionMap(host, kinds, firstLayer, initial, onSelect, engramLayers=[
 function reportAttention(model) {
   const c=model.config,t=c.text_config||c,n=t.num_hidden_layers;
   if(!Number.isInteger(n)||n<=0)return [];
-  if(model.overview&&['deepseek_v4','deepseek_v41'].includes(c.model_type)&&t.compress_ratios?.length>=n)
+  if(model.overview&&c.model_type==='deepseek_v4'&&t.compress_ratios?.length>=n)
+    return t.compress_ratios.slice(0,n).map(r=>r===0?'仅滑窗':r===4?'滑窗 + CSA（4:1）':r===128?'滑窗 + HCA（128:1）':'窗口 + 压缩 '+r+':1');
+  if(model.overview&&c.model_type==='deepseek_v41'&&t.compress_ratios?.length>=n)
     return t.compress_ratios.slice(0,n).map(r=>r?'窗口 + 压缩 KV（'+r+'×）':'仅窗口 KV');
   if(model.overview&&c.model_type==='minimax_m2')return Array(n).fill('分组查询注意力');
+  if(c.model_type==='step3p5'&&Array.isArray(t.layer_types)&&
+      [n,n+(t.num_nextn_predict_layers||0)].includes(t.layer_types.length)){
+    const decoder=t.layer_types.slice(0,n),other=t.attention_other_setting||{};
+    if(decoder.every(v=>v==='sliding_attention'||v==='full_attention'))
+      return decoder.map(kind=>{
+        const heads=kind===other.attention_type?other.num_attention_heads:t.num_attention_heads;
+        return (kind==='sliding_attention'?'滑窗注意力':'全注意力')+(Number.isInteger(heads)?' · '+heads+' 头':'')
+      })
+  }
   if(c.model_type==='minimax_m3_vl'){
     const sparse=t.sparse_attention_config?.sparse_attention_freq;
     if(!t.layer_types&&Array.isArray(sparse)&&sparse.length===n&&sparse.every(v=>v===0||v===1))
@@ -129,6 +140,22 @@ function reportAttention(model) {
     const linear=new Set(t.linear_attn_config?.kda_layers),full=new Set(t.linear_attn_config?.full_attn_layers);
     const kinds=Array.from({length:n},(_,i)=>linear.has(i+1)!==full.has(i+1)?(linear.has(i+1)?'KDA 线性注意力':'全注意力'):'');
     if(kinds.every(Boolean))return kinds
+  }
+  if(!model.overview){
+    // Inspect each instantiated decoder layer. Parameter-only checkpoints lack these class names.
+    const paths=decoderPaths(model,n);
+    const kinds=paths.map((p,i)=>{
+      const cls=model.modules[p+'.self_attn'], linear=model.modules[p+'.linear_attn'];
+      if(cls==='DeepseekV32Attention'&&model.modules[p+'.self_attn.indexer']==='DeepseekV32Indexer')return 'MLA + DSA 稀疏索引';
+      if(cls==='GlmMoeDsaAttention')return 'MLA + DSA 稀疏索引';
+      if(cls==='DeepseekV3Attention')return 'MLA 全注意力';
+      if(['Qwen3_5GatedDeltaNet','Qwen3_5MoeGatedDeltaNet'].includes(linear))return 'Gated DeltaNet';
+      if(['Qwen3_5Attention','Qwen3_5MoeAttention'].includes(cls)&&t.layer_types?.[i]==='full_attention')return '门控全注意力';
+      if(['Qwen3VLTextAttention','Qwen3VLMoeTextAttention'].includes(cls)&&t.num_key_value_heads<t.num_attention_heads&&
+          (!t.layer_types||t.layer_types[i]==='full_attention'))return '全注意力 · GQA';
+      return ''
+    });
+    if(kinds.length&&kinds.every(Boolean))return kinds
   }
   if(!Array.isArray(t.layer_types)||t.layer_types.length!==n||
       !t.layer_types.every(v=>typeof v==='string'&&/att(ention|n)/i.test(v)))return [];
@@ -332,7 +359,7 @@ if(model.overview){
    const index=byPath.get(button.dataset.open);
    button.hidden=index===undefined;
    if(!button.hidden){
-     button.textContent=model.graphs[index].title;
+     button.textContent=button.dataset.open===''&&index!==tower.root?'整模数据流 · 样例前向':model.graphs[index].title;
      button.onclick=()=>go(index)
    }
  }
